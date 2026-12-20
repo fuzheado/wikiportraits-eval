@@ -25,7 +25,12 @@ on:
 jobs:
   offline:
     name: offline suites (python ${{ matrix.python }})
-    runs-on: ubuntu-latest
+    # Pinned, not `ubuntu-latest`: on 2026-12-20 the latest runner image moved to Ubuntu 26.04, for
+    # which actions/setup-python publishes no 3.9 build (the versions manifest has 3.9 for 22.04 and
+    # 24.04 only, while 3.12 has 26.04 builds). With `ubuntu-latest` this lane died in 5 s at
+    # "version '3.9' was not found for Ubuntu 26.04" — the `offline suites (python 3.9)` job failed
+    # on every PR, including ones that do not touch this workflow. 24.04 covers both matrix versions.
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
