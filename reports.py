@@ -173,9 +173,10 @@ def _method_block(model_note="", items: list = None):
     local_n = sum(1 for i in items if is_local(i))
     n_input = len(items)
     return [
-        "Model: llm-clef-flash (Cloudflare/clef-flash, 9.41 B params BF16, Apache-2.0) served by "
-        "Wikimedia LiftWing at api.wikimedia.org/service/lw/inference/v1/models/llm-clef-flash:predict "
-        "(KServe on HuggingFace transformers, not vLLM).",
+        "Model: %s (%s) served by Wikimedia LiftWing at %s (%s)." % (
+            wiclient.MODEL, wiclient.MODELS[wiclient.MODEL]["label"],
+            wiclient.LIFTWING.replace("https://", ""),
+            wiclient.MODELS[wiclient.MODEL]["serving"]),
         f"Schema: one state + {len(wiclient.QUESTIONS)} typed questions, all answered in a single "
         "forward pass; the model generates no text (usage.output_tokens = 0). Question types: "
         "face_visible (yes/no), face_unobstructed (yes/no), pose (choice of 5), quality (score 0-4), "
@@ -327,8 +328,8 @@ def build_csv(items: list) -> str:
 def build_json(items: list, meta: dict) -> str:
     return json.dumps({
         "generated": datetime.now(timezone.utc).isoformat(),
-        "endpoint": "https://api.wikimedia.org/service/lw/inference/v1/models/llm-clef-flash:predict",
-        "model": "llm-clef-flash",
+        "endpoint": wiclient.LIFTWING,
+        "model": wiclient.MODEL,
         "schema": {"state": meta.get("state"), "questions": meta.get("questions")},
         "stats": stats(items),
         "job": meta,
@@ -571,7 +572,7 @@ def build_pdf(items: list, meta: dict, chart_view: str = "combined", chart_axis:
     ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     doc = PDF(title="WikiPortraits Eval report", subtitle=ts)
     doc.h1("WikiPortraits Eval report")
-    doc.small(f"Generated {ts} · model llm-clef-flash on Wikimedia LiftWing · "
+    doc.small(f"Generated {ts} · model {wiclient.MODEL} on Wikimedia LiftWing · "
               f"{st['n_scored']} of {st['n_input']} images scored")
     doc.spacer(6)
     doc.rule()

@@ -345,7 +345,11 @@ python3 app.py                 # http://127.0.0.1:8765
 PORT=8080 python3 app.py       # honour a supplied port (Toolforge does this)
 ```
 
-Optional settings: `THUMB_WIDTH` (960 — must be a step of Commons' `$wgThumbnailSteps` ladder, since
+Optional settings: `CLEF_MODEL` (`llm-clef-flash` — the default decision model; `llm-clef-omni` is the
+second one, served on its own structured-decisions endpoint, so switching is this variable alone.
+`llm-clef-omni` is a 65,536-token model whose answers are **not bit-stable** — identical requests
+returned P(publish) 0.7341 / 0.6775 / 0.6697 on 2026-12-20 — so it is for comparison, not a drop-in
+replacement; `docs/HANDOFF.md` §4 has the numbers), `THUMB_WIDTH` (960 — must be a step of Commons' `$wgThumbnailSteps` ladder, since
 Commons quantises the request upward; 640 is not a step, so a 640 request downloads the 960 asset and
 reports 960 as its width), `SPACING` (0.9 s between call *starts*, global across
 `INFLIGHT` streams), `INFLIGHT` (**2** — at most two concurrent model calls within a run; call *starts* stay `SPACING` apart globally, so the second worker only overlaps a call that outlasts `SPACING`. It is therefore inert at healthy speeds and worth ~1.8× once the endpoint degrades. `INFLIGHT=1` restores strict serial; 4 streams is measurably worse — `docs/HANDOFF.md` §7.1), `HOURLY_BUDGET` (100 — the app's *own* courtesy cap, not the platform's: see **Be a good citizen**),
