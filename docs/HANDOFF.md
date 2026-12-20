@@ -4,7 +4,8 @@ For the next developer or agent working on this. Everything here is either measu
 attributable to the sources named at the end. Read **docs/PRD.md** for *why* the product is shaped this
 way; this file is *what will bite you* and *what to do next*.
 
-App version 0.21.0 · stdlib Python only · last full test pass 2026-10-16 (3.9 and 3.12)
+App version 0.22.0 · stdlib Python only · last full test pass 2026-12-20 (3.13 locally, 15 suites,
+0 failed; CI re-runs 3.9 and 3.12 on the PR)
 
 ---
 
@@ -518,6 +519,43 @@ of them reproducible, all of them the kind that produce a plausible-looking run 
   stratified sample spreads coverage but still understates the best of the population. Whichever rule
   ships, it has to be named in the run log and the reports — see PRD §12.8 and issue #1.
 
+**A second decision model — `llm-clef-omni` — is on the platform, and it is a different interface
+(measured 2026-12-20).** Wikitech rev 2494331 (2026-12-16) adds it as a public task-specific model:
+Cloudflare clef-omni on a Qwen3-Omni-30B-A3B backbone (MoE, ~35B total / ~3B active), BF16, 65,536-token
+context, 1 replica. `CLEF_MODEL=llm-clef-omni` selects it (0.22.0); the default stays llm-clef-flash.
+What had to change, and why each is not a preference:
+
+- **It is a different endpoint, not a different name.** There is no chat route and no `:predict`:
+  it is served on the structured-decisions endpoint
+  (`…/models/llm-clef-omni/openai/v1/systemone`). The app's seven questions work unchanged and the
+  response carries the same `answers` keys (plus `probabilities`, `confidence`, `legend`,
+  `diagnostics`). Endpoint, image encoding and cost are all in `wiclient.MODELS`.
+- **Images must be `data:` URLs.** Bare base64 answers **400** `media: The URL must be either a HTTP,
+  data or file URL`; the app wraps each image with the MIME sniffed from its bytes
+  (`wiclient.encode_image`). clef-flash takes raw base64 and still gets it.
+- **Unknown question fields are rejected.** `text` → 400 `question 'q': unknown field(s) ['text']`.
+  The pre-flight probe sent `text` instead of `instructions` until this was found — clef-flash had
+  silently ignored the unknown key, so the probe only worked on the model that did not need it.
+- **Its answers are not bit-stable.** Three identical calls returned P(publish) **0.7341 / 0.6775 /
+  0.6697** (spread 0.064); the clef-flash control returned **0.7202 three times**. So the "32/32
+  identical rescores" stability result is clef-flash's — for omni, read small differences between runs
+  as noise and do not use it to break near-ties.
+- **Its token cost follows the input's size.** 1,415 input tokens at 960 px vs clef-flash's 1,084
+  (same seven questions) — +31 % — and 1,075 at 640 px, because omni tokenises at the image's own
+  size rather than normalising to 640. `THUMB_WIDTH` is therefore a cost knob for omni only, and About
+  says so instead of claiming a 640 normalisation that does not happen.
+- **The model is part of the cache key.** `SCHEMA_HASH` is identical for both models (same STATE and
+  QUESTIONS), so without a `-<model>` suffix on non-default models the cache would serve flash's
+  answers as omni's. The default keeps the old filename, so caches written before a second model
+  existed stay valid.
+- **The numbers are a different model's.** On 6 random WikiPortraits files: mean P(publish) 0.500
+  (flash) vs 0.637 (omni), mean composite 0.169 vs 0.277; rank agreement Spearman 0.43 on P(publish),
+  0.89 on composite — n=6 and a weak sample (it drew a QR-code image and event shots), so indicative
+  only. Not a drop-in replacement: an agreement study on the 24-photo sample is the open question.
+- **Load the platform measured** (Wikitech): one replica saturates at ~5 users (~3.7 req/s,
+  ~20k input tok/s); a 176-token request is 68 ms, 20k tokens is 1.24 s. The app's pacing
+  (`SPACING` 0.9 s, `INFLIGHT` 2) stays well below that.
+
 ## 5. The endpoint can be ~50× slower than its baseline — and that is not your bug
 
 Measured: warm calls (62 recorded, 2026-10-02 and 2026-10-12) had a **median of 0.54 s** and a worst
@@ -626,6 +664,10 @@ and a public tool should not be the thing that load-tests it.
   reviewed **before** the switch as a narrated 2-minute take plus a 30-second showcase (both outside this
   repo: `~/Movies/wikiportraits-local-images-v2.mp4`, `…-showcase-30s.mp4`) — that review is what caught the
   three assembly defects later fixed upstream as WikiBento PR #117.
+- **main is at 0.22.0 (2026-12-20), not deployed yet**: `CLEF_MODEL` selects a second decision model
+  (`llm-clef-omni`, §4). The default model's behaviour is unchanged — the one difference on flash is
+  that the pre-flight probe now sends `instructions` instead of the unknown `text` key (which flash
+  had been ignoring). Deploy is the usual cycle; expect a fresh cache either way under `--mount=none`.
 - Deploys in between, for the record: **0.20.1** (2026-10-15, chart/gridline/obstruction work), **0.20.4**
   (2026-10-16, the prune remedy for an over-cap list), **0.20.6** (2026-10-16, the detail popup's rank and
   stepping). Same cycle every time: build → verify from **inside** a throwaway pod → `stop` →
