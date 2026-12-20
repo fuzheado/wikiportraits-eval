@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""WikiPortraits Eval — web front-end for scoring Commons photos with LiftWing's
-llm-clef-flash decision model.
+"""WikiPortraits Eval — web front-end for scoring Commons photos with a LiftWing
+decision model (llm-clef-flash by default; CLEF_MODEL selects another, e.g. llm-clef-omni).
 
     python3 app.py                 # local: http://127.0.0.1:8765
     PORT=8080 python3 app.py       # Toolforge sets PORT itself
@@ -94,6 +94,6 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    print(f"WikiPortraits Eval on http://0.0.0.0:{PORT} · model llm-clef-flash · "
+    print(f"WikiPortraits Eval on http://0.0.0.0:{PORT} · model {core.wiclient.MODEL} · "
           f"pacing {core.SPACING}s · thumb {core.THUMB_WIDTH}px · cache {core.CACHE_DIR}", flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()

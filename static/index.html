@@ -205,7 +205,7 @@
 <header>
   <h1><span id="reset" role="button" tabindex="0"
     title="Start a new session — clears the list and the run on screen. Your chart view, thumbnail size and row order are kept.">WikiPortraits Eval</span></h1>
-  <span class="sub">Commons photos → llm-clef-flash on Wikimedia LiftWing · paste a list, get per-image probabilities and a downloadable report</span>
+  <span class="sub">Commons photos → <span id="sub-model">llm-clef-flash</span> on Wikimedia LiftWing · paste a list, get per-image probabilities and a downloadable report</span>
   <span class="grow"></span>
   <button id="about-open" title="What this app does, and exactly what it sends to Clef">About</button>
 </header>
@@ -1797,6 +1797,9 @@ $("share").onclick = async () => {
 fetch("/api/config").then(r => r.json()).then(c => {
   configCache = c;
   setBudget(c.budget, `${c.cache_entries} cached results · pacing ${c.spacing_s}s`);
+  // The subtitle names the model that will answer, read from the server rather than typed here.
+  const subModel = document.getElementById("sub-model");
+  if (subModel && c.model) subModel.textContent = c.model;
 }).catch(() => {});
 
 // The starter list lives in default_list.txt at the repo root, so it can be swapped for a real

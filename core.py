@@ -161,7 +161,12 @@ def cache_path(pageid, sha1, wiki="commons.wikimedia.org", served_w=None):
     # fall back to the width we asked for.
     safe = wiki.replace(":", "_")
     width = served_w or THUMB_WIDTH
-    return os.path.join(CACHE_DIR, f"{safe}-{pageid}-{sha1}-{SCHEMA_HASH}-{width}.json")
+    # The model is part of the key. Two models answer the same questions with different numbers, and
+    # SCHEMA_HASH cannot tell them apart (the schema is identical), so a shared filename would serve
+    # one model's answers as the other's. The default model keeps the original filename — caches
+    # written before a second model existed stay valid — and any other model gets a suffix.
+    suffix = "" if wiclient.MODEL == wiclient.DEFAULT_MODEL else "-" + wiclient.MODEL
+    return os.path.join(CACHE_DIR, f"{safe}-{pageid}-{sha1}-{SCHEMA_HASH}-{width}{suffix}.json")
 
 
 def cache_get(pageid, sha1, wiki="commons.wikimedia.org", served_w=None):
@@ -796,7 +801,6 @@ def _run_job(job):
 # ------------------------------------------------------------------- about
 # `APP_VERSION` now lives in wiclient.py (it also builds the default User-Agent) and is re-exported
 # by the import above, so `core.APP_VERSION` keeps working (package.sh reads it).
-MODEL_CARD = "https://huggingface.co/Cloudflare/clef-flash"
 LIFTWING_TICKET = "https://phabricator.wikimedia.org/T440223"
 RATE_LIMIT_TICKET = "https://phabricator.wikimedia.org/T426749"
 WIKITECH_PAGE = "https://wikitech.wikimedia.org/wiki/Machine_Learning/LiftWing/Large_Language_Models"
@@ -811,6 +815,20 @@ def about_payload() -> dict:
     import html as _html
 
     esc = _html.escape
+    m = wiclient.MODELS[wiclient.MODEL]
+    if m["encoder_width"]:
+        enc_sentence = (
+            "The model only ever sees %d&nbsp;px wide (the vision encoder normalises everything to "
+            "that), so your browser scales each file down to %d&nbsp;px wide — the same size the "
+            "Commons thumbnails are fetched at — and uploads <i>that</i>."
+            % (m["encoder_width"], THUMB_WIDTH))
+    else:
+        enc_sentence = (
+            "This model tokenises at the image's own size — it does not normalise to a fixed width — "
+            "so your browser scales each file down to %d&nbsp;px wide, the same size the Commons "
+            "thumbnails are fetched at, and uploads <i>that</i>. A larger image costs more input "
+            "tokens (measured 2026-12-20: 1,075 tokens at 640&nbsp;px, 1,415 at 960&nbsp;px)."
+            % THUMB_WIDTH)
     q_items = []
     for qid, spec in QUESTIONS.items():
         lines = [f"<b>{esc(qid)}</b> — <code>{esc(spec['type'])}</code>"]
@@ -827,7 +845,7 @@ def about_payload() -> dict:
                         "instructions": spec.get("instructions", ""),
                         "criteria": crit, "html": "<br>".join(lines)})
 
-    template = {"model": "llm-clef-flash", "state": STATE, "questions": QUESTIONS,
+    template = {"model": wiclient.MODEL, "state": STATE, "questions": QUESTIONS,
                 "images": ["<base64 of the thumbnail, one image per request>"]}
 
     sections = [
@@ -840,8 +858,8 @@ def about_payload() -> dict:
            "</p>"
            "<p>Paste Wikimedia Commons file references (bare names, <code>File:</code> titles, "
            "page URLs, upload/thumbnail URLs, wikitext), and every photo is sent once to "
-           "<b>llm-clef-flash</b> — Cloudflare's decision model, served by the Wikimedia "
-           "Foundation on LiftWing — with one fixed schema of "
+           f"<b>{esc(wiclient.MODEL)}</b> — Cloudflare's decision model ({esc(m['label'])}), "
+           "served by the Wikimedia Foundation on LiftWing — with one fixed schema of "
            f"{len(QUESTIONS)} questions. The app then ranks the "
            "photos by a <b>composite</b> it computes itself from four of the answers (face "
            "visible, eyes to camera, pose, and whether anything is held in front of the face), "
@@ -888,11 +906,9 @@ def about_payload() -> dict:
          "html": ("<p>You can evaluate images from your own machine — drag them onto the input "
                   "box, or use <i>Add image files</i> — and they are ranked in the same chart and the "
                   "same cards as Commons photos, in the same run.</p>"
-                  "<p><b>They are resized in your browser, not on the server.</b> The model only ever "
-                  "sees " + str(wiclient.MODEL_MAX_WIDTH) + "&nbsp;px wide (the vision encoder "
-                  "normalises everything to that), so your browser scales each file down to "
-                  + str(THUMB_WIDTH) + "&nbsp;px wide — the same size the Commons thumbnails are "
-                  "fetched at — and uploads <i>that</i>. A 5000-pixel photo therefore costs a few "
+                  "<p><b>They are resized in your browser, not on the server.</b> "
+                  + enc_sentence +
+                  " A 5000-pixel photo therefore costs a few "
                   "hundred kilobytes, and the "
                   "comparison with a Commons run is like for like. The resize also re-encodes the "
                   "image, which drops the camera's EXIF metadata — including GPS — before it ever "
@@ -1118,10 +1134,15 @@ def about_payload() -> dict:
                   "<code>local</code>.</p>")},
         {"title": "Provenance",
          "html": (f"<ul><li>App version {esc(APP_VERSION)} · model "
-                  f"<code>llm-clef-flash</code> (clef-flash 9B, Apache-2.0) — BF16, 16,384-token "
-                  f"context, 1&nbsp;GPU, on the HuggingFace backend rather than vLLM, which is why "
-                  f"this app calls the KServe <code>:predict</code> endpoint and not an "
-                  f"OpenAI-compatible one · schema hash "
+                  f"<code>{esc(wiclient.MODEL)}</code> ({esc(m['label'])}) — "
+                  f"{m['context']:,}-token context, 1&nbsp;GPU, {esc(m['serving'])} "
+                  f"· <b>reproducibility</b>: "
+                  + ("identical rescores return identical numbers (32/32, 2026-10-13)"
+                     if m["stable"] else
+                     "identical requests are <b>not</b> bit-stable — P(publish) 0.7341 / 0.6775 / "
+                     "0.6697 on three identical calls (2026-12-20), so read small differences "
+                     "between runs as noise")
+                  + f" · schema hash "
                   f"<code>{esc(SCHEMA_HASH)}</code> · thumbnail step {THUMB_WIDTH}&nbsp;px · "
                   f"call spacing {SPACING}&nbsp;s (the rate control, independent of workers), "
                   f"up to {INFLIGHT} concurrent model call(s).</li>"
@@ -1129,8 +1150,8 @@ def about_payload() -> dict:
                   f"install (62 recorded calls, 2026-10-02 and 2026-10-12) — not a documented "
                   f"figure. Measured 0.327&nbsp;s inside the deployed pod (2026-10-14), so it "
                   f"reads ~1.6&times; pessimistic there.</li>"
-                  f"<li>Semantics quoted from the model card: <a href=\"{MODEL_CARD}\">"
-                  f"huggingface.co/Cloudflare/clef-flash</a>; the model list and platform caveats "
+                  f"<li>Semantics quoted from the model card: <a href=\"{m['card']}\">"
+                  f"{esc(m['card'].split('://', 1)[-1])}</a>; the model list and platform caveats "
                   f"from <a href=\"{WIKITECH_PAGE}\">Wikitech: LiftWing Large Language Models</a>."
                   f"</li>"
                   f"<li>Parsing and thumbnail rules follow the Wikipedia-AI-Skills "
@@ -1149,22 +1170,25 @@ def about_payload() -> dict:
                   f"the step above it — and <code>imageinfo.thumbwidth</code> reports the request "
                   f"rather than the file. Every result therefore carries <code>served_w</code> "
                   f"(read from the thumbnail URL) beside <code>sent_px</code> (decoded from the "
-                  f"bytes), so the width is never taken on trust. The vision encoder then "
-                  f"normalises to {wiclient.MODEL_MAX_WIDTH}&nbsp;px wide whatever is sent."
-                  f"</li></ul>")},
+                  f"bytes), so the width is never taken on trust. "
+                  + ("The vision encoder then normalises to %d&nbsp;px wide whatever is sent."
+                     % m["encoder_width"] if m["encoder_width"] else
+                     "This model does not normalise the width — tokens grow with the image's own "
+                     "size (1,415 at 960&nbsp;px, 1,075 at 640&nbsp;px, measured 2026-12-20).")
+                  + f"</li></ul>")},
     ]
     return {"app_version": APP_VERSION, "title": "About WikiPortraits Eval",
             "sections": sections,
             "questions": q_items,
-            "request": {"endpoint": wiclient.LIFTWING, "model": "llm-clef-flash",
+            "request": {"endpoint": wiclient.LIFTWING, "model": wiclient.MODEL,
                         "state": STATE, "user_agent": wiclient.UA,
                         "body_template": template, "thumb_width": THUMB_WIDTH,
                         "thumb_width_is_ladder_step": THUMB_WIDTH in wiclient.THUMB_LADDER,
                         "thumb_ladder": list(wiclient.THUMB_LADDER),
-                        "model_max_width": wiclient.MODEL_MAX_WIDTH,
+                        "model_max_width": m["encoder_width"],
                         "spacing_s": SPACING, "inflight": INFLIGHT,
                         "schema_hash": SCHEMA_HASH},
-            "sources": [MODEL_CARD, WIKITECH_PAGE]}
+            "sources": [m["card"], WIKITECH_PAGE]}
 
 
 # ------------------------------------------------------------------- routing
@@ -1294,7 +1318,7 @@ def route(method: str, path: str, body: bytes = b"", query: str = "") -> tuple:
                 run_job(job)
                 return js(_eval_payload(job))
             if path == "/api/config":
-                return js({"model": "llm-clef-flash", "endpoint": wiclient.LIFTWING,
+                return js({"model": wiclient.MODEL, "endpoint": wiclient.LIFTWING,
                            "thumb_width_requested": THUMB_WIDTH, "spacing_s": SPACING,
                            "inflight": INFLIGHT,
                            "eval_max": EVAL_MAX,
@@ -1311,7 +1335,7 @@ def route(method: str, path: str, body: bytes = b"", query: str = "") -> tuple:
                            "thumbnail": {"requested_w": THUMB_WIDTH,
                                          "is_ladder_step": THUMB_WIDTH in wiclient.THUMB_LADDER,
                                          "ladder": list(wiclient.THUMB_LADDER),
-                                         "model_max_width": wiclient.MODEL_MAX_WIDTH,
+                                         "model_max_width": wiclient.MODELS[wiclient.MODEL]["encoder_width"],
                                          "served_w": "per photo — read served_w (from the "
                                                      "thumbnail URL) and sent_px (decoded from "
                                                      "the bytes) on each result item"},

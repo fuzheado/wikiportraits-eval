@@ -1,4 +1,4 @@
-"""Wikimedia Commons input parsing + LiftWing llm-clef-flash client.
+"""Wikimedia Commons input parsing + LiftWing decision-model client.
 
 Stdlib only (urllib): the Toolforge build needs no pip install.
 """
@@ -8,19 +8,62 @@ import urllib.error, urllib.parse, urllib.request
 # The app version lives here rather than in core.py because both need it: core reports it (About,
 # reports) and this module puts it in the default User-Agent. One source of truth — before this, the
 # UA hard-coded "0.4" and drifted three releases behind the version the app displayed.
-APP_VERSION = "0.21.0"
+APP_VERSION = "0.22.0"
 UA = os.environ.get(
     "WIKIMEDIA_USER_AGENT",
     f"WikiPortraitsEval/{APP_VERSION} (https://github.com/fuzheado/wikiportraits-eval)")
 COMMONS_API = "https://commons.wikimedia.org/w/api.php"
-LIFTWING = ("https://api.wikimedia.org/service/lw/inference/v1/models/"
-            "llm-clef-flash:predict")
+# ---------------------------------------------------------------- the decision model
+# Two models answer the same typed questions with the same response shape (Wikitech rev 2494331,
+# 2026-12-16) but differ in everything the app has to get right: the endpoint path, how an image
+# travels, whether an answer is reproducible, and what an input token costs. All of that is here, so
+# a third model is one entry rather than a grep. Measured against both, live, 2026-12-20.
+MODELS = {
+    "llm-clef-flash": {
+        "endpoint": ("https://api.wikimedia.org/service/lw/inference/v1/models/"
+                     "llm-clef-flash:predict"),
+        # images[] takes raw base64 on the KServe predictor.
+        "image_style": "bare",
+        "card": "https://huggingface.co/Cloudflare/clef-flash",
+        "label": "Cloudflare clef-flash, 9.41 B params, BF16, Apache-2.0",
+        "context": 16384,
+        "serving": "KServe on HuggingFace transformers, not vLLM",
+        "encoder_width": 640,   # the vision encoder normalises to this width, whatever you send
+        "stable": True,         # 32/32 identical rescores (2026-10-13)
+    },
+    "llm-clef-omni": {
+        # No chat route and no :predict — only the structured-decisions endpoint.
+        "endpoint": ("https://api.wikimedia.org/service/lw/inference/v1/models/"
+                     "llm-clef-omni/openai/v1/systemone"),
+        # images[] must be data: URLs: bare base64 answers 400 "The URL must be either a HTTP, data
+        # or file URL" (measured 2026-12-20), so the prefix is a requirement, not a courtesy.
+        "image_style": "data",
+        "card": "https://huggingface.co/Cloudflare/clef-omni",
+        "label": "Cloudflare clef-omni, Qwen3-Omni-30B-A3B backbone (MoE, ~35B total / ~3B active), BF16",
+        "context": 65536,
+        "serving": "native vLLM, structured-decisions (systemone) endpoint only",
+        "encoder_width": None,  # tokenises at the input's own size: 1,415 tokens at 960 px,
+                                # 1,075 at 640 px (measured 2026-12-20) — no 640 normalisation
+        # Identical requests are NOT bit-stable: P(publish) 0.7341 / 0.6775 / 0.6697 on three
+        # consecutive identical calls, where clef-flash returned 0.7202 three times (2026-12-20).
+        "stable": False,
+    },
+}
+DEFAULT_MODEL = "llm-clef-flash"
+MODEL = os.environ.get("CLEF_MODEL", DEFAULT_MODEL)
+if MODEL not in MODELS:
+    raise ValueError("CLEF_MODEL=%r is not a model this app knows: %s" % (
+        MODEL, ", ".join(sorted(MODELS))))
+LIFTWING = MODELS[MODEL]["endpoint"]
 # Commons enforces `$wgThumbnailSteps` and quantises `iiurlwidth` UPWARD to the next step, while
 # `imageinfo.thumbwidth` echoes the *request* back instead of describing the file (T388792). So a
 # requested width only means something if it names a real step — 640 is not one, and a 640 request
 # silently downloads the 960 asset. Ask for the step, and read the served width from the URL.
 THUMB_LADDER = (20, 40, 60, 120, 250, 330, 500, 960, 1280, 1920, 3840)
-MODEL_MAX_WIDTH = 640        # the vision encoder normalises to this width, whatever you send
+# The active model's encoder width — 640 for clef-flash (it normalises everything to that), None for
+# clef-omni (it does not). None means "the input's size is the model's size", so nothing may assume a
+# number here.
+MODEL_MAX_WIDTH = MODELS[MODEL]["encoder_width"]
 THUMB_WIDTH = int(os.environ.get("THUMB_WIDTH", "960"))   # must be a THUMB_LADDER step
 SPACING = float(os.environ.get("SPACING", "0.9"))          # seconds between scoring calls
 # A 5xx from the gateway that failed *before headers* — Envoy's "upstream connect error or
@@ -622,6 +665,20 @@ def image_mime(data: bytes):
     return None
 
 
+def encode_image(b64, model=None):
+    """An image as this model wants it: raw base64, or a `data:` URL.
+
+    clef-flash accepts raw base64; clef-omni rejects it — 400 `media: The URL must be either a HTTP,
+    data or file URL` (measured 2026-12-20) — so for omni the prefix is a requirement, not a
+    courtesy. The MIME type is sniffed from the bytes with the same `image_mime()` the upload path
+    uses, because a wrong type in the prefix would be a silent downgrade rather than an error.
+    """
+    if MODELS[model or MODEL]["image_style"] == "bare":
+        return b64
+    head = base64.b64decode(b64[:32] + "=" * (-len(b64[:32]) % 4))
+    return "data:%s;base64,%s" % (image_mime(head) or "image/jpeg", b64)
+
+
 def probe_endpoint(timeout: int = 45) -> dict:
     """One tiny text-only call: is the endpoint answering at all, before a run spends the queue?
 
@@ -629,8 +686,12 @@ def probe_endpoint(timeout: int = 45) -> dict:
     a real decision call and answers the 'EngineCore 500 / service-side hang' failure modes in
     seconds. Counts against the budget like any other call.
     """
-    body = {"model": "llm-clef-flash", "state": "",
-            "questions": {"q": {"type": "noul", "text": "Is this a photograph of a person?"}}}
+    # `instructions` is the field the schema defines. This probe sent `text` until 2026-12-20 —
+    # clef-flash happened to ignore the unknown key, clef-omni answers it with 400
+    # "question 'q': unknown field(s) ['text']", which would have made the pre-flight fail on a
+    # perfectly healthy endpoint.
+    body = {"model": MODEL, "state": "",
+            "questions": {"q": {"type": "noul", "instructions": "Is this a photograph of a person?"}}}
     req = urllib.request.Request(LIFTWING, data=json.dumps(body).encode(), method="POST")
     req.add_header("User-Agent", UA)
     req.add_header("Content-Type", "application/json")
@@ -657,7 +718,8 @@ def score_image(img_b64: str, budget: Budget, timeout: int = 180) -> dict:
     wait = budget.wait_seconds()
     if wait > 0:
         time.sleep(min(wait, 300))
-    body = {"model": "llm-clef-flash", "state": STATE, "images": [img_b64], "questions": QUESTIONS}
+    body = {"model": MODEL, "state": STATE, "images": [encode_image(img_b64)],
+            "questions": QUESTIONS}
     req = urllib.request.Request(LIFTWING, data=json.dumps(body).encode(), method="POST")
     req.add_header("User-Agent", UA)
     req.add_header("Content-Type", "application/json")
