@@ -30,7 +30,9 @@ def check(name, got, want):
 check("THUMB_WIDTH is a ladder step", wiclient.THUMB_WIDTH in wiclient.THUMB_LADDER, True)
 check("640 is NOT a ladder step (the original bug)", 640 in wiclient.THUMB_LADDER, False)
 check("ladder is ascending", list(wiclient.THUMB_LADDER) == sorted(wiclient.THUMB_LADDER), True)
-check("encoder normalisation width is 640", wiclient.MODEL_MAX_WIDTH, 640)
+check("encoder normalisation width is the active model's", wiclient.MODEL_MAX_WIDTH,
+      wiclient.MODELS[wiclient.MODEL]["encoder_width"])
+check("clef-flash's encoder width is 640", wiclient.MODELS["llm-clef-flash"]["encoder_width"], 640)
 
 # --- reading the served width out of a thumburl ----------------------------------------------
 check("plain thumb", wiclient.served_width_from_url(
@@ -53,12 +55,14 @@ check("no url at all", wiclient.served_width_from_url(None), None)
 with tempfile.TemporaryDirectory() as d:
     core.CACHE_DIR = d                      # cache_path() reads this at call time
     p960 = core.cache_path(1, "abc", "commons.wikimedia.org", 960)
-    check("served width lands in the filename", p960.endswith("-960.json"), True)
+    # a non-default model adds its own suffix (the model is part of the key); the default does not
+    suffix = "" if wiclient.MODEL == wiclient.DEFAULT_MODEL else "-" + wiclient.MODEL
+    check("served width lands in the filename", p960.endswith(f"-960{suffix}.json"), True)
     check("a different served width is a different key",
           core.cache_path(1, "abc", "commons.wikimedia.org", 500) != p960, True)
     check("no served width falls back to the request",
           core.cache_path(1, "abc", "commons.wikimedia.org", None)
-          .endswith(f"-{wiclient.THUMB_WIDTH}.json"), True)
+          .endswith(f"-{wiclient.THUMB_WIDTH}{suffix}.json"), True)
     # the 640 request and the 960 request hit the same asset, so they must share one entry
     url_for_a_640_request = "https://thumb.wikimedia.org/x/y/960px-Foo.jpg"
     check("aliased requests share one key",
@@ -79,7 +83,8 @@ check("about.request.thumb_width is the requested step",
       req.get("thumb_width"), wiclient.THUMB_WIDTH)
 check("about marks it as a ladder step", req.get("thumb_width_is_ladder_step"), True)
 check("about carries the ladder", req.get("thumb_ladder"), list(wiclient.THUMB_LADDER))
-check("about carries the encoder normalisation width", req.get("model_max_width"), 640)
+check("about carries the encoder normalisation width", req.get("model_max_width"),
+      wiclient.MODELS[wiclient.MODEL]["encoder_width"])
 about_html = " ".join(f"{s.get('title') or ''} {s.get('html') or ''}"
                       for s in ab.get("sections") or [])
 check("about names the ladder config", "$wgThumbnailSteps" in about_html, True)

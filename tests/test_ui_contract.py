@@ -173,7 +173,7 @@ about_html = " ".join(
 about_checks = {
     "about.state matches the live prompt": req.get("state") == _wc.STATE,
     "about.endpoint matches": req.get("endpoint") == _wc.LIFTWING,
-    "about.model matches": req.get("model") == "llm-clef-flash",
+    "about.model matches": req.get("model") == _wc.MODEL,
     "about.thumb_width matches": req.get("thumb_width") == _wc.THUMB_WIDTH,
     "about.body_template carries every question": (req.get("body_template") or {}).get("questions")
     == _wc.QUESTIONS,
